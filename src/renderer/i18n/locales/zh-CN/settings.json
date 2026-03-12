@@ -596,5 +596,6 @@
     "agent": "对话Agent",
     "agentDesc": "用于与Channel进行对话"
   },
-  "addAssistant": "添加助手"
+  "addAssistant": "添加助手",
+  "skills": "技能管理"
 }
