@@ -38,7 +38,10 @@ export function parseSkillMetadata(content: string): SkillMetadata {
     const [key, ...valueParts] = line.split(':');
     if (!key || !valueParts.length) continue;
 
-    const value = valueParts.join(':').trim().replace(/^["\']|["\']$/g, '');
+    const value = valueParts
+      .join(':')
+      .trim()
+      .replace(/^["']|["']$/g, '');
     const trimmedKey = key.trim();
 
     if (trimmedKey === 'name') metadata.name = value;
