@@ -5,13 +5,14 @@
  */
 
 import { ipcBridge } from '@/common';
-import type { TProviderWithModel } from '@/common/storage';
+import type { TProviderWithModel } from '@/common/config/storage';
+import type { TChatConversation } from '@/common/config/storage';
 import { emitter } from '@/renderer/utils/emitter';
-import { buildDisplayMessage } from '@/renderer/utils/messageFiles';
-import { updateWorkspaceTime } from '@/renderer/utils/workspaceHistory';
-import { isAcpRoutedPresetType, type PresetAgentType } from '@/types/acpTypes';
+import { buildDisplayMessage } from '@/renderer/utils/file/messageFiles';
+import { updateWorkspaceTime } from '@/renderer/utils/workspace/workspaceHistory';
+import { isAcpRoutedPresetType, type PresetAgentType } from '@/common/types/acpTypes';
 import { Message } from '@arco-design/web-react';
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { type TFunction } from 'i18next';
 import type { NavigateFunction } from 'react-router-dom';
 import type { AcpBackend, AvailableAgent, EffectiveAgentInfo } from '../types';
@@ -25,6 +26,7 @@ export type GuidSendDeps = {
   dir: string;
   setDir: React.Dispatch<React.SetStateAction<string>>;
   setLoading: React.Dispatch<React.SetStateAction<boolean>>;
+  loading: boolean;
 
   // Agent state
   selectedAgent: AcpBackend | 'custom';
@@ -38,8 +40,12 @@ export type GuidSendDeps = {
   // Agent helpers
   findAgentByKey: (key: string) => AvailableAgent | undefined;
   getEffectiveAgentType: (agentInfo: { backend: AcpBackend; customAgentId?: string } | undefined) => EffectiveAgentInfo;
-  resolvePresetRulesAndSkills: (agentInfo: { backend: AcpBackend; customAgentId?: string; context?: string } | undefined) => Promise<{ rules?: string; skills?: string }>;
-  resolveEnabledSkills: (agentInfo: { backend: AcpBackend; customAgentId?: string } | undefined) => string[] | undefined;
+  resolvePresetRulesAndSkills: (
+    agentInfo: { backend: AcpBackend; customAgentId?: string; context?: string } | undefined
+  ) => Promise<{ rules?: string; skills?: string }>;
+  resolveEnabledSkills: (
+    agentInfo: { backend: AcpBackend; customAgentId?: string } | undefined
+  ) => string[] | undefined;
   isMainAgentAvailable: (agentType: string) => boolean;
   getAvailableFallbackAgent: () => string | null;
   currentEffectiveAgentInfo: EffectiveAgentInfo;
@@ -54,7 +60,7 @@ export type GuidSendDeps = {
   // Navigation & tabs
   navigate: NavigateFunction;
   closeAllTabs: () => void;
-  openTab: (conversation: any) => void;
+  openTab: (conversation: TChatConversation) => void;
   t: TFunction;
 };
 
@@ -68,7 +74,40 @@ export type GuidSendResult = {
  * Hook that manages the send logic for all conversation types (gemini/openclaw/nanobot/acp).
  */
 export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
-  const { input, setInput, files, setFiles, dir, setDir, setLoading, selectedAgent, selectedAgentKey, selectedAgentInfo, isPresetAgent, selectedMode, selectedAcpModel, currentModel, findAgentByKey, getEffectiveAgentType, resolvePresetRulesAndSkills, resolveEnabledSkills, isMainAgentAvailable, getAvailableFallbackAgent, currentEffectiveAgentInfo, isGoogleAuth, setMentionOpen, setMentionQuery, setMentionSelectorOpen, setMentionActiveIndex, navigate, closeAllTabs, openTab, t } = deps;
+  const {
+    input,
+    setInput,
+    files,
+    setFiles,
+    dir,
+    setDir,
+    setLoading,
+    loading,
+    selectedAgent,
+    selectedAgentKey,
+    selectedAgentInfo,
+    isPresetAgent,
+    selectedMode,
+    selectedAcpModel,
+    currentModel,
+    findAgentByKey,
+    getEffectiveAgentType,
+    resolvePresetRulesAndSkills,
+    resolveEnabledSkills,
+    isMainAgentAvailable,
+    getAvailableFallbackAgent,
+    currentEffectiveAgentInfo,
+    isGoogleAuth,
+    setMentionOpen,
+    setMentionQuery,
+    setMentionSelectorOpen,
+    setMentionActiveIndex,
+    navigate,
+    closeAllTabs,
+    openTab,
+    t,
+  } = deps;
+  const sendingRef = useRef(false);
 
   const handleSend = useCallback(async () => {
     const isCustomWorkspace = !!dir;
@@ -118,7 +157,11 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
             defaultFiles: files,
             workspace: finalWorkspace,
             customWorkspace: isCustomWorkspace,
-            webSearchEngine: placeholderModel.platform === 'gemini-with-google-auth' || placeholderModel.platform === 'gemini-vertex-ai' ? 'google' : 'default',
+            webSearchEngine:
+              placeholderModel.platform === 'gemini-with-google-auth' ||
+              placeholderModel.platform === 'gemini-vertex-ai'
+                ? 'google'
+                : 'default',
             presetRules: isPreset ? presetRules : undefined,
             enabledSkills: isPreset ? enabledSkills : undefined,
             presetAssistantId: presetAssistantIdToPass,
@@ -257,6 +300,54 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
       return;
     }
 
+    // Aionrs path
+    if (selectedAgent === 'aionrs') {
+      const aionrsAgentInfo = agentInfo || findAgentByKey(selectedAgentKey);
+
+      try {
+        const conversation = await ipcBridge.conversation.create.invoke({
+          type: 'aionrs',
+          name: input,
+          model: currentModel!,
+          extra: {
+            defaultFiles: files,
+            workspace: finalWorkspace,
+            customWorkspace: isCustomWorkspace,
+            presetRules: isPreset ? presetRules : undefined,
+            enabledSkills: isPreset ? enabledSkills : undefined,
+            presetAssistantId: isPreset ? aionrsAgentInfo?.customAgentId : undefined,
+            sessionMode: selectedMode,
+          },
+        });
+
+        if (!conversation || !conversation.id) {
+          alert('Failed to create Aion CLI conversation. Please ensure aionrs is installed.');
+          return;
+        }
+
+        if (isCustomWorkspace) {
+          closeAllTabs();
+          updateWorkspaceTime(finalWorkspace);
+          openTab(conversation);
+        }
+
+        emitter.emit('chat.history.refresh');
+
+        const initialMessage = {
+          input,
+          files: files.length > 0 ? files : undefined,
+        };
+        sessionStorage.setItem(`aionrs_initial_message_${conversation.id}`, JSON.stringify(initialMessage));
+
+        await navigate(`/conversation/${conversation.id}`);
+      } catch (error: unknown) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        alert(`Failed to create Aion CLI conversation: ${errorMessage}`);
+        throw error;
+      }
+      return;
+    }
+
     // ACP path (including preset with claude agent type)
     {
       // Agent-type fallback only applies to preset assistants whose primary agent
@@ -264,9 +355,15 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
       // agents (including extension-contributed ACP adapters with backend='custom'),
       // we must keep the original selectedAgent so the correct backend/cliPath is used.
       const agentTypeChanged = isPreset && selectedAgent !== finalEffectiveAgentType;
-      const acpBackend: string | undefined = agentTypeChanged ? finalEffectiveAgentType : isPreset && isAcpRoutedPresetType(finalEffectiveAgentType as PresetAgentType) ? finalEffectiveAgentType : selectedAgent;
+      const acpBackend: string | undefined = agentTypeChanged
+        ? finalEffectiveAgentType
+        : isPreset && isAcpRoutedPresetType(finalEffectiveAgentType as PresetAgentType)
+          ? finalEffectiveAgentType
+          : selectedAgent;
 
-      const acpAgentInfo = agentTypeChanged ? findAgentByKey(acpBackend as string) : agentInfo || findAgentByKey(selectedAgentKey);
+      const acpAgentInfo = agentTypeChanged
+        ? findAgentByKey(acpBackend as string)
+        : agentInfo || findAgentByKey(selectedAgentKey);
 
       if (!acpAgentInfo && !isPreset) {
         console.warn(`${acpBackend} CLI not found, but proceeding to let conversation panel handle it.`);
@@ -281,7 +378,7 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
             defaultFiles: files,
             workspace: finalWorkspace,
             customWorkspace: isCustomWorkspace,
-            backend: acpBackend as import('@/types/acpTypes').AcpBackendAll | undefined,
+            backend: acpBackend as import('@/common/types/acpTypes').AcpBackendAll | undefined,
             cliPath: acpAgentInfo?.cliPath,
             agentName: acpAgentInfo?.name,
             customAgentId: acpAgentInfo?.customAgentId,
@@ -318,9 +415,32 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
         throw error;
       }
     }
-  }, [input, files, dir, selectedAgent, selectedAgentKey, selectedAgentInfo, isPresetAgent, selectedMode, selectedAcpModel, currentModel, findAgentByKey, getEffectiveAgentType, resolvePresetRulesAndSkills, resolveEnabledSkills, isMainAgentAvailable, getAvailableFallbackAgent, navigate, closeAllTabs, openTab, t]);
+  }, [
+    input,
+    files,
+    dir,
+    selectedAgent,
+    selectedAgentKey,
+    selectedAgentInfo,
+    isPresetAgent,
+    selectedMode,
+    selectedAcpModel,
+    currentModel,
+    findAgentByKey,
+    getEffectiveAgentType,
+    resolvePresetRulesAndSkills,
+    resolveEnabledSkills,
+    isMainAgentAvailable,
+    getAvailableFallbackAgent,
+    navigate,
+    closeAllTabs,
+    openTab,
+    t,
+  ]);
 
   const sendMessageHandler = useCallback(() => {
+    if (loading || sendingRef.current) return;
+    sendingRef.current = true;
     setLoading(true);
     handleSend()
       .then(() => {
@@ -336,12 +456,30 @@ export const useGuidSend = (deps: GuidSendDeps): GuidSendResult => {
         console.error('Failed to send message:', error);
       })
       .finally(() => {
+        sendingRef.current = false;
         setLoading(false);
       });
-  }, [handleSend, setLoading, setInput, setMentionOpen, setMentionQuery, setMentionSelectorOpen, setMentionActiveIndex, setFiles, setDir]);
+  }, [
+    loading,
+    handleSend,
+    setLoading,
+    setInput,
+    setMentionOpen,
+    setMentionQuery,
+    setMentionSelectorOpen,
+    setMentionActiveIndex,
+    setFiles,
+    setDir,
+  ]);
 
   // Calculate button disabled state
-  const isButtonDisabled = !input.trim() || ((((!selectedAgent || selectedAgent === 'gemini') && !isPresetAgent) || (isPresetAgent && currentEffectiveAgentInfo.agentType === 'gemini' && currentEffectiveAgentInfo.isAvailable)) && !currentModel && isGoogleAuth);
+  const isButtonDisabled =
+    loading ||
+    !input.trim() ||
+    ((((!selectedAgent || selectedAgent === 'gemini') && !isPresetAgent) ||
+      (isPresetAgent && currentEffectiveAgentInfo.agentType === 'gemini' && currentEffectiveAgentInfo.isAvailable)) &&
+      !currentModel &&
+      isGoogleAuth);
 
   return {
     handleSend,

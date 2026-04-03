@@ -11,7 +11,7 @@ import SettingsPageWrapper from './components/SettingsPageWrapper';
 import SkillCard from './components/SkillCard';
 import type { SkillInfo } from '@/renderer/utils/skillScanner';
 import { parseSkillMetadata } from '@/renderer/utils/skillScanner';
-import { fs } from '@/common/ipcBridge';
+import { fs } from '@/common/adapter/ipcBridge';
 import './SkillsManagement.module.css';
 
 const SkillsManagement: React.FC = () => {

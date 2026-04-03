@@ -13,8 +13,12 @@
  */
 
 import { ipcBridge } from '@/common';
-import { ProcessConfig } from '@/process/initStorage';
-import { changeLanguage } from '@process/i18n';
+import { getPlatformServices } from '@/common/platform';
+import { ProcessConfig } from '@process/utils/initStorage';
+import { changeLanguage } from '@process/services/i18n';
+
+// Keep-awake power blocker state
+let _keepAwakeBlockerId: number | null = null;
 
 type CloseToTrayChangeListener = (enabled: boolean) => void;
 let _changeListener: CloseToTrayChangeListener | null = null;
@@ -54,10 +58,82 @@ export function initSystemSettingsBridge(): void {
     _changeListener?.(enabled);
   });
 
+  // 获取"任务完成通知"设置 / Get "task completion notification" setting
+  ipcBridge.systemSettings.getNotificationEnabled.provider(async () => {
+    const value = await ProcessConfig.get('system.notificationEnabled');
+    return value ?? true; // 默认开启 / Default enabled
+  });
+
+  // 设置"任务完成通知" / Set "task completion notification"
+  ipcBridge.systemSettings.setNotificationEnabled.provider(async ({ enabled }) => {
+    // 先持久化到配置存储
+    await ProcessConfig.set('system.notificationEnabled', enabled);
+  });
+
+  // 获取"定时任务通知"设置 / Get "scheduled task notification" setting
+  ipcBridge.systemSettings.getCronNotificationEnabled.provider(async () => {
+    const value = await ProcessConfig.get('system.cronNotificationEnabled');
+    return value ?? false; // 默认关闭 / Default disabled
+  });
+
+  // 设置"定时任务通知" / Set "scheduled task notification"
+  ipcBridge.systemSettings.setCronNotificationEnabled.provider(async ({ enabled }) => {
+    // 先持久化到配置存储
+    await ProcessConfig.set('system.cronNotificationEnabled', enabled);
+  });
+
+  // Get "keep awake" setting
+  ipcBridge.systemSettings.getKeepAwake.provider(async () => {
+    const value = await ProcessConfig.get('system.keepAwake');
+    return value ?? false;
+  });
+
+  // Set "keep awake" — toggle prevent-display-sleep blocker
+  ipcBridge.systemSettings.setKeepAwake.provider(async ({ enabled }) => {
+    await ProcessConfig.set('system.keepAwake', enabled);
+    const power = getPlatformServices().power;
+    if (enabled && _keepAwakeBlockerId === null) {
+      _keepAwakeBlockerId = power.preventDisplaySleep();
+    } else if (!enabled && _keepAwakeBlockerId !== null) {
+      power.allowSleep(_keepAwakeBlockerId);
+      _keepAwakeBlockerId = null;
+    }
+  });
+
   // 语言变更通知，同步主进程 i18n 并通知托盘重建
   // Language change notification, sync main process i18n and notify tray rebuild
   ipcBridge.systemSettings.changeLanguage.provider(async ({ language }) => {
-    await changeLanguage(language);
+    // Broadcast to all renderers FIRST (desktop + WebUI) for real-time sync.
+    // This must happen before the potentially slow main-process i18n switch.
+    ipcBridge.systemSettings.languageChanged.emit({ language });
     _languageChangeListener?.();
+
+    // Update main process i18n (non-blocking – don't let a hang here block the provider)
+    changeLanguage(language).catch((error) => {
+      console.error('[SystemSettings] Main process changeLanguage failed:', error);
+    });
+  });
+
+  // Restore keep-awake state on startup
+  ProcessConfig.get('system.keepAwake')
+    .then((enabled) => {
+      if (enabled) {
+        _keepAwakeBlockerId = getPlatformServices().power.preventDisplaySleep();
+        console.log('[SystemSettings] Keep-awake restored on startup');
+      }
+    })
+    .catch((err) => {
+      console.warn('[SystemSettings] Failed to restore keep-awake:', err);
+    });
+
+  // 获取"上传文件保存到工作区"设置 / Get "save uploads to workspace" setting
+  ipcBridge.systemSettings.getSaveUploadToWorkspace.provider(async () => {
+    const value = await ProcessConfig.get('upload.saveToWorkspace');
+    return value ?? false; // 默认关闭 / Default disabled
+  });
+
+  // 设置"上传文件保存到工作区" / Set "save uploads to workspace"
+  ipcBridge.systemSettings.setSaveUploadToWorkspace.provider(async ({ enabled }) => {
+    await ProcessConfig.set('upload.saveToWorkspace', enabled);
   });
 }

@@ -185,5 +185,19 @@ $null
 # vx tool manager (local development only, not used in CI)
 vx.lock
 vx.toml
-.taichuy/
+.taichuy/*
+kylindoc/
+.workspace/
+lint-results.txt
 .worktrees/
+
+# Superpowers brainstorm tool (runtime files, session data)
+.superpowers/
+docs/superpowers/
+resources/bundled-bun
+resources/bundled-aionrs
+
+# Server build output
+dist-server/
+.omc/
+.superset/
